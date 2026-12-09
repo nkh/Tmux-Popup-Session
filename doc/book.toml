@@ -1,0 +1,8 @@
+[book]
+title = "tps - tmux popup sessions"
+authors = ["nkh"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/nkh/Tmux-Popup-Session"
