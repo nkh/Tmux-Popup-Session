@@ -12,6 +12,7 @@ TPS_DEFAULT_SIZE="90%x90%"
 TPS_WAIT_POLL="0.2"
 TPS_LOG=""
 TPS_LOG_MAX=""
+TPS_QUIET=0
 TPS_CONF_SIZE=""
 TPS_CONF_LOG=""
 TPS_CONF_LOG_MAX=""
@@ -91,8 +92,9 @@ tps_err() {
 }
 
 tps_note() {
-  printf 'tps: %s\n' "$*"
   tps_log "$*"
+  [ "${TPS_QUIET:-0}" -eq 1 ] && return 0
+  printf 'tps: %s\n' "$*"
 }
 
 tps_die() {
@@ -264,6 +266,83 @@ tps_stamp() {
 }
 
 # --------------------------------------------------------------------------
+# target parsing: session | session:window | session:window.pane
+# --------------------------------------------------------------------------
+# Sets TPS_TARGET_SESSION, TPS_TARGET_WINDOW, TPS_TARGET_PANE, TPS_TARGET_KIND
+# (session|window|pane). Empty input clears them and returns 1.
+tps_parse_target() {
+  local target=$1
+  TPS_TARGET_SESSION=""
+  TPS_TARGET_WINDOW=""
+  TPS_TARGET_PANE=""
+  TPS_TARGET_KIND=""
+  [ -n "$target" ] || return 1
+  case $target in
+    *.*)
+      TPS_TARGET_KIND=pane
+      TPS_TARGET_SESSION=${target%%:*}
+      local rest=${target#*:}
+      TPS_TARGET_WINDOW=${rest%.*}
+      TPS_TARGET_PANE=${rest##*.}
+      ;;
+    *:*)
+      TPS_TARGET_KIND=window
+      TPS_TARGET_SESSION=${target%%:*}
+      TPS_TARGET_WINDOW=${target#*:}
+      ;;
+    *)
+      TPS_TARGET_KIND=session
+      TPS_TARGET_SESSION=$target
+      ;;
+  esac
+  [ -n "$TPS_TARGET_SESSION" ] || return 1
+  return 0
+}
+
+# True if the named target exists in tmux.
+tps_target_exists() {
+  local target=$1
+  tps_parse_target "$target" || return 1
+  tps_session_exists "$TPS_TARGET_SESSION" || return 1
+  case $TPS_TARGET_KIND in
+    session) return 0 ;;
+    window)
+      tps_window_exists "$TPS_TARGET_SESSION" "$TPS_TARGET_WINDOW"
+      ;;
+    pane)
+      tps_tmux list-panes -t "$TPS_TARGET_SESSION:$TPS_TARGET_WINDOW" \
+        -F '#{pane_index} #{pane_id}' 2>/dev/null |
+        awk -v p="$TPS_TARGET_PANE" '$1 == p || $2 == p { found=1 } END { exit !found }'
+      ;;
+  esac
+}
+
+# What this client's popup is showing, as session, session:window, or empty.
+# When a pane is zoomed, appends .pane.
+tps_popup_target() {
+  local sess window pane zoomed
+  sess=$(tps_popup_here)
+  [ -n "$sess" ] || return 0
+  window=$(tps_opt_get "$sess" '@tum-window')
+  if [ -z "$window" ]; then
+    window=$(tps_tmux display-message -p -t "$sess" '#{window_index}' 2>/dev/null)
+  fi
+  if [ -z "$window" ]; then
+    printf '%s\n' "$sess"
+    return 0
+  fi
+  zoomed=$(tps_tmux display-message -p -t "$sess:$window" '#{window_zoomed_flag}' 2>/dev/null)
+  if [ "$zoomed" = 1 ]; then
+    pane=$(tps_tmux display-message -p -t "$sess:$window" '#{pane_index}' 2>/dev/null)
+    if [ -n "$pane" ]; then
+      printf '%s:%s.%s\n' "$sess" "$window" "$pane"
+      return 0
+    fi
+  fi
+  printf '%s:%s\n' "$sess" "$window"
+}
+
+# --------------------------------------------------------------------------
 # config file
 # --------------------------------------------------------------------------
 tps_config_file() {
@@ -309,20 +388,27 @@ Usage: tps [--help] [--version]
        tps <command> [arguments]
 
 Commands:
-  popup [session] [--window W] [--size S]  Show a session in a popup.
-  run [options] -- <cmd>...                Run commands in a popup.
-  close [--save-size] [--kill] [target]    Close the popup, a window or a pane.
+  popup [-t TARGET] [--size S]             Show a target in a popup (smart).
+  run [options] -- <cmd>...                New ephemeral session + commands.
+  exec -t TARGET [options] -- <cmd>...     Run commands in an existing session.
+  close [-t TARGET] [--save-size] [--kill] [--force]
+                                           Close the popup, a window or a pane.
   flip                                     Show or hide the newest run session.
-  list [-l|--long]                         List the sessions.
-  status [session]                         Windows, panes and commands.
-  wait <target> [--timeout N] [--grace N]  Wait for a session, window or pane.
+  list [-l|--long]                         List the sessions (TSV-friendly).
+  status [-t TARGET]                       Windows, panes and commands.
+  wait -t TARGET [--timeout N] [--grace N] Wait for a session, window or pane.
+  current-popup [-q]                       What this client's popup shows.
+
+TARGET is session, session:window, or session:window.pane. Always pass it
+with -t / --target (no positional targets).
 
 Options for every command:
   --log <file>       Write a log line for each action.
   --max-size <n>     Stop writing to the log at n bytes.
+  -q, --quiet        Suppress non-error output.
 
 Sizes are WxH or N%xN%, for example 120x40 or 80%x60%. "full" means the
-whole screen. Environment: TPS_TMK, TPS_SOCKET, TPS_TMUX_BIN, TPS_LOG.
+whole screen. Environment: TPS_SOCKET, TPS_TMUX_BIN, TPS_LOG.
 
 "tps <command> --help" prints the help of one command.
 
@@ -332,23 +418,26 @@ EOF
 
 tps_help_popup() {
   cat <<'EOF'
-tps popup [session] [--window W] [--size S]
+tps popup [-t TARGET] [--size S]
 
-Show a session in a popup. Name the session. Without a name, tps shows the
-only other session; when there are more, it opens the menu. tps never puts
-the session you are in into the popup by default.
+Show a target in a popup. TARGET is session, session:window, or
+session:window.pane (flag -t / --target only; no positional target).
 
-  --window W   Window to show. Default: the last window seen, then the
-               current window.
-  --size S     Popup size, WxH or N%xN%. Default: @tum-size, then 90%x90%.
-               The popup is full screen only when you ask: "full" or
-               100%x100%.
+  -t TARGET  Place to show. Window → select it. Pane → select and zoom it
+             so only that pane is visible. Target must already exist.
+  --size S   Popup size, WxH or N%xN%. Default: @tum-size, then 90%x90%.
+             "full" means the whole screen.
+
+Without -t, tps shows the only other session, or opens a menu when there
+are several. It never puts the session you are in into the popup by default.
+
+Behaviour:
+  - already showing this target → do nothing
+  - popup open on something else → switch inside the existing popup
+  - no popup → open one
 
 tps writes @tum-window, @tum-popped and @tum-last. It does not change
 @tum-size: use "tps close --save-size" to keep a new size.
-
-A popup is a client, and tmux allows one popup per client. So tps refuses
-to open a popup from inside a popup.
 EOF
 }
 
@@ -385,22 +474,20 @@ EOF
 
 tps_help_close() {
   cat <<'EOF'
-tps close [--save-size] [--kill] [target]
+tps close [-t TARGET] [--save-size] [--kill] [--force]
 
 Close the popup. The session keeps running. It works from inside the popup
 and from the client that opened the popup.
 
-The target names what to close:
-
-  session            The popup, and with --kill the session.
-  session:window     The window. tmux accepts an index or a name.
-  session:w.pane     The pane. tmux accepts an index or a pane id (%%3).
-
+  -t TARGET    What to close: session, session:window, or session:window.pane.
   --save-size  Write the size of the last popup to @tum-size.
-  --kill       Kill the session too. Give a session, or run it in a popup.
+  --kill       Kill the session too (when TARGET is a session).
+  --force      Allow closing the session/window/pane that the popup is
+               currently showing, or the pane where close itself runs.
 
-A window or a pane closes with or without --kill. A bare session name
-needs --kill, so a plain "tps close" never ends the session you work in.
+Without --force, tps refuses to close the content currently displayed in
+the popup (that would leave the popup empty) and refuses to close the
+pane or window from which the command is run.
 EOF
 }
 
@@ -423,46 +510,50 @@ tps_help_list() {
   cat <<'EOF'
 tps list [-l|--long]
 
-One line per session: name, attached, age, popup, last popup.
+TSV, one line per session. Header line first:
 
-  attached  "yes" when a client shows the session.
-  age       Time since tmux created the session.
-  popup     "yes" when a popup shows the session now.
-  last      Time of the last "tps popup", or "-".
+  session  attached  age  popup  last
 
-  -l, --long  Add the @tum-* options of the session, as name=value lines
-              under the session. A session with no option shows none.
+  attached  yes when a client shows the session
+  age       time since tmux created the session
+  popup     yes when a popup shows the session now
+  last      time of the last tps popup, or -
+
+  -l, --long  After each session line, print @tum-* options as
+              session<TAB>option<TAB>value lines (still TSV).
 EOF
 }
 
 tps_help_status() {
   cat <<'EOF'
-tps status <session>
+tps status [-t TARGET]
 
-Print the windows and the panes of a session, with the command of each pane.
-One "list-panes" call gets all the data.
+TSV of windows and panes. TARGET is optional (default: current session).
+With session:window only that window's panes; with session:window.pane only
+that pane.
+
+Header:
+
+  window  pane  target  command  active  here
+
+  here  yes when the row is the pane/window where status itself runs
+        (those cannot be shown in a popup from this client).
 EOF
 }
 
 tps_help_wait() {
   cat <<'EOF'
-tps wait <target> [--timeout N] [--grace N] [--poll S]
+tps wait -t TARGET [--timeout N] [--grace N] [--poll S]
 
-Wait until a target closes. A target is a session (work), a window
-(work:build) or a pane (work:build.1). tmux accepts an index or a name for
-the window, and an index or an id for the pane.
+Wait until a target closes. TARGET is session, session:window, or
+session:window.pane (-t required; no positional target).
 
-  --timeout N  Stop the wait after N seconds. Default: 60.
-  --grace N    Seconds between the timeout and the kill. Default: 5.
-  --poll S     Seconds between two checks. Default: 0.2.
+  --timeout N  Stop after N seconds. Default: 60.
+  --grace N    Seconds between timeout and kill. Default: 5.
+  --poll S     Seconds between checks. Default: 0.2.
 
-tps wait exits with the exit code of the command that ran in the window or
-the pane. A session exits with 0 when it is gone. On a timeout tps prints a
-message, waits the grace period, kills the target and exits with 124.
-
-tps polls, because tmux has no command that waits for a target to close.
-"tmux wait-for" waits for a channel, and the command must signal it. A short
---poll checks often; a long one costs less.
+Exit code is the command's exit code for a window/pane, or 0 when a
+session is gone. On timeout: message, grace wait, kill target, exit 124.
 EOF
 }
 
@@ -470,7 +561,7 @@ EOF
 # tps popup
 # --------------------------------------------------------------------------
 cmd_popup() {
-  local session="" window="" size="" arg
+  local target="" size="" arg
   while [ $# -gt 0 ]; do
     arg=$1
     case $arg in
@@ -478,9 +569,9 @@ cmd_popup() {
         tps_help_popup
         return 0
         ;;
-      --window)
-        [ $# -ge 2 ] || tps_usage_die "popup: --window needs a value"
-        window=$2
+      -t|--target)
+        [ $# -ge 2 ] || tps_usage_die "popup: -t needs a target"
+        target=$2
         shift 2
         ;;
       --size)
@@ -496,6 +587,10 @@ cmd_popup() {
         TPS_LOG_MAX=${2:-}
         shift 2
         ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
+        ;;
       --)
         shift
         break
@@ -504,41 +599,29 @@ cmd_popup() {
         tps_usage_die "popup: unknown option: $arg"
         ;;
       *)
-        [ -z "$session" ] || tps_usage_die "popup: one session only"
-        session=$arg
-        shift
+        tps_usage_die "popup: use -t TARGET (no positional target)"
         ;;
     esac
   done
 
-  # A popup holds a client of its own, and tmux allows one popup per client.
-  # So tps refuses to start a popup from inside a popup: that second popup
-  # never opens, and the first one hides the shell that asked for it.
-  local cur="" owner=""
+  local cur="" current_popup=""
   if tps_in_tmux; then
     cur=$(tps_here_session)
-    owner=$(tps_popup_here)
-    [ -z "$owner" ] ||
-      tps_die 1 "popup: a popup is open here, on $owner; run 'tps close' first"
+    current_popup=$(tps_popup_target)
   fi
 
-  # No session argument: show another session, never the one the client is
-  # attached to. One other session goes straight to the popup, and several
-  # open the menu.
-  if [ -z "$session" ]; then
-    [ -z "$window" ] || tps_usage_die "popup: --window needs a session"
-    # No client tty means no way to tell which session the caller sees.
-    # A guess could put that very session into the popup, so stop.
+  # No -t: show another session, never the one the client is attached to.
+  if [ -z "$target" ]; then
     [ -n "$cur" ] ||
-      tps_die 1 "popup: no client here; name a session"
+      tps_die 1 "popup: no client here; give -t TARGET"
     local -a others=()
     local other
     while IFS= read -r other; do
       [ -n "$other" ] && others+=("$other")
     done < <(tps_other_sessions "$cur")
     case ${#others[@]} in
-      0) tps_die 1 "popup: no other session; name one" ;;
-      1) session=${others[0]} ;;
+      0) tps_die 1 "popup: no other session; give -t TARGET" ;;
+      1) target=${others[0]} ;;
       *)
         tps_log "popup: ${#others[@]} other sessions; opening the menu"
         tps_pick_session
@@ -547,9 +630,41 @@ cmd_popup() {
     esac
   fi
 
+  tps_parse_target "$target" ||
+    tps_usage_die "popup: -t requires session or session:window[.pane]"
+  tps_target_exists "$target" ||
+    tps_die 1 "popup: no such target: $target"
+
+  local session=$TPS_TARGET_SESSION
+  local window=$TPS_TARGET_WINDOW
+  local pane=$TPS_TARGET_PANE
+  local kind=$TPS_TARGET_KIND
+
   tps_session_log "$session"
-  tps_session_exists "$session" ||
-    tps_die 1 "popup: no such session: $session"
+
+  # Already showing this target (including zoomed pane) → no-op.
+  if [ -n "$current_popup" ] && [ "$current_popup" = "$target" ]; then
+    tps_log "popup: already showing $target"
+    return 0
+  fi
+  # Same session:window without pane detail, and no pane requested → no-op
+  # when the popup already shows that window (any pane, unzoomed match).
+  if [ -n "$current_popup" ] && [ "$kind" != pane ]; then
+    local cur_sess=${current_popup%%:*}
+    local cur_rest=${current_popup#*:}
+    local cur_win=${cur_rest%%.*}
+    if [ "$cur_sess" = "$session" ]; then
+      if [ "$kind" = session ] || [ "$cur_win" = "$window" ]; then
+        if [ "$kind" = session ] || [ -n "$window" ]; then
+          if [ "$kind" = session ] || [ "$current_popup" = "$session:$window" ] ||
+             [ "${current_popup%%.*}" = "$session:$window" ]; then
+            tps_log "popup: already showing $target (matched $current_popup)"
+            return 0
+          fi
+        fi
+      fi
+    fi
+  fi
 
   local saved_size saved_window
   saved_size=$(tps_opt_get "$session" '@tum-size')
@@ -570,11 +685,48 @@ cmd_popup() {
   tps_window_exists "$session" "$window" ||
     tps_die 1 "popup: no such window: $session:$window"
 
+  # Popup already open on a different target → switch in place.
+  if [ -n "$current_popup" ]; then
+    local owner client
+    owner=$(tps_popup_here)
+    client=$(tps_opt_get "$owner" '@tum-popup')
+    tps_log "popup: switching popup from $current_popup to $target"
+    tps_opt_set "$session" '@tum-window' "$window"
+    tps_opt_set "$session" '@tum-popped' "$(tps_now)"
+    tps_opt_set "$session" '@tum-last' "$use_size"
+    if [ -n "$client" ]; then
+      # Point the existing popup client at the new session:window.
+      tps_tmux switch-client -c "$client" -t "$session:$window" 2>/dev/null ||
+        tps_tmux switch-client -t "$session:$window" 2>/dev/null ||
+        tps_die 1 "popup: cannot switch the popup client to $session:$window"
+    else
+      tps_tmux switch-client -t "$session:$window" 2>/dev/null ||
+        tps_die 1 "popup: cannot switch to $session:$window"
+    fi
+    if [ -n "$pane" ]; then
+      tps_tmux select-pane -t "$session:$window.$pane" 2>/dev/null ||
+        tps_die 1 "popup: no such pane: $session:$window.$pane"
+      tps_tmux resize-pane -Z -t "$session:$window.$pane" 2>/dev/null || true
+    fi
+    # Keep @tum-popup / pid on the session that owns the popup client.
+    if [ -n "$owner" ] && [ "$owner" != "$session" ]; then
+      local pty ppid
+      pty=$(tps_opt_get "$owner" '@tum-popup')
+      ppid=$(tps_opt_get "$owner" '@tum-popup-pid')
+      tps_opt_unset "$owner" '@tum-popup'
+      tps_opt_unset "$owner" '@tum-popup-pid'
+      [ -n "$pty" ] && tps_opt_set "$session" '@tum-popup' "$pty"
+      [ -n "$ppid" ] && tps_opt_set "$session" '@tum-popup-pid' "$ppid"
+    fi
+    return 0
+  fi
+
+  # No popup open → open one.
   tps_opt_set "$session" '@tum-size' "${saved_size:-$TPS_DEFAULT_SIZE}"
   tps_opt_set "$session" '@tum-window' "$window"
   tps_opt_set "$session" '@tum-popped' "$(tps_now)"
   tps_opt_set "$session" '@tum-last' "$use_size"
-  tps_log "popup: session=$session window=$window size=$use_size"
+  tps_log "popup: open session=$session window=$window pane=${pane:-} size=$use_size"
 
   tps_in_tmux ||
     tps_die 1 "popup: not inside tmux; a popup needs a client"
@@ -582,13 +734,14 @@ cmd_popup() {
     -T "tps: $session" \
     -w "${use_size%x*}" -h "${use_size#*x}" \
     -d "${HOME:-/}" \
-    "$(tps_self) _popup-shell $session $window" ||
+    "$(tps_self) _popup-shell $session $window ${pane:-}" ||
     tps_die 1 "popup: the popup did not open"
 }
 
 # Inside the popup: record the client, then attach to the session.
+# Optional $3 is a pane index: select and zoom it after attach.
 cmd_popup_shell() {
-  local session=$1 window=${2:-0} tty rc
+  local session=$1 window=${2:-0} pane=${3:-} tty rc
   tps_session_exists "$session" ||
     tps_die 1 "popup: no such session: $session"
   # The tty of this shell is the tty of the client that attach-session
@@ -610,6 +763,10 @@ cmd_popup_shell() {
     tps_tmux attach-session -t "$session"
   fi
   rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$pane" ]; then
+    tps_tmux select-pane -t "$session:$window.$pane" 2>/dev/null || true
+    tps_tmux resize-pane -Z -t "$session:$window.$pane" 2>/dev/null || true
+  fi
   if [ -n "$tty" ] &&
      [ "$(tps_opt_get "$session" '@tum-popup')" = "$tty" ]; then
     tps_opt_unset "$session" '@tum-popup'
@@ -723,6 +880,10 @@ cmd_run() {
         [ $# -ge 2 ] || tps_usage_die "run: --name needs a value"
         name=$2
         shift 2
+        ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
         ;;
       --)
         shift
@@ -899,7 +1060,7 @@ cmd_run() {
 # tps close
 # --------------------------------------------------------------------------
 cmd_close() {
-  local save=0 kill=0 target="" session="" kind="" named=0 arg
+  local save=0 kill=0 force=0 target="" session="" kind="" named=0 arg
   while [ $# -gt 0 ]; do
     arg=$1
     case $arg in
@@ -915,6 +1076,21 @@ cmd_close() {
         kill=1
         shift
         ;;
+      --force)
+        force=1
+        shift
+        ;;
+      -t|--target)
+        [ $# -ge 2 ] || tps_usage_die "close: -t needs a target"
+        [ -z "$target" ] || tps_usage_die "close: one target only"
+        target=$2
+        named=1
+        shift 2
+        ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
+        ;;
       --log)
         TPS_LOG=${2:-}
         shift 2
@@ -927,10 +1103,7 @@ cmd_close() {
         tps_usage_die "close: unknown option: $arg"
         ;;
       *)
-        [ -z "$target" ] || tps_usage_die "close: one target only"
-        target=$arg
-        named=1
-        shift
+        tps_usage_die "close: use -t TARGET (no positional target)"
         ;;
     esac
   done
@@ -939,12 +1112,10 @@ cmd_close() {
   # closes: "s" the session, "s:w" the window, "s:w.p" the pane. tmux
   # accepts an index, a name or an id for the window and the pane.
   if [ -n "$target" ]; then
-    case $target in
-      *.*) kind=pane ;;
-      *:*) kind=window ;;
-      *) kind=session ;;
-    esac
-    session=${target%%:*}
+    tps_parse_target "$target" ||
+      tps_usage_die "close: -t requires session or session:window[.pane]"
+    kind=$TPS_TARGET_KIND
+    session=$TPS_TARGET_SESSION
     tps_session_exists "$session" ||
       tps_die 1 "close: no such session: $session"
     if [ "$kind" != session ]; then
@@ -964,11 +1135,30 @@ cmd_close() {
   # of this pane (@tum-popup-pid). A tty, or a leftover @tum-popup, is not
   # enough: an old value once made "close --kill" kill the session that the
   # user was in.
-  local owner="" client="" here=""
+  local owner="" client="" here="" shown=""
   if tps_in_tmux; then
     here=$(tps_here_session)
     owner=$(tps_popup_here)
     [ -z "$owner" ] || client=$(tps_opt_get "$owner" '@tum-popup')
+    shown=$(tps_popup_target)
+  fi
+
+  # Without --force, refuse to close the content the popup is showing (that
+  # would leave the popup empty) or the session/window we are running in.
+  if [ "$force" -eq 0 ] && [ -n "$target" ] && [ -n "$kind" ]; then
+    if [ -n "$shown" ]; then
+      local show_sess=${shown%%:*}
+      if [ "$kind" = session ] && [ "$session" = "$show_sess" ]; then
+        tps_die 1 "close: refuses to close the session shown in the popup; use --force"
+      fi
+      if [ "$kind" != session ] && [ "$target" = "$shown" ]; then
+        tps_die 1 "close: refuses to close the target shown in the popup; use --force"
+      fi
+    fi
+    if [ -n "$here" ] && [ "$kind" = session ] && [ "$session" = "$here" ] &&
+       [ -z "$owner" ]; then
+      tps_die 1 "close: refuses to close the session you are in; use --force"
+    fi
   fi
 
   [ -n "$session" ] || session=$owner
@@ -1064,6 +1254,10 @@ cmd_flip() {
         tps_help_flip
         return 0
         ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
+        ;;
       --log)
         TPS_LOG=${2:-}
         shift 2
@@ -1072,8 +1266,11 @@ cmd_flip() {
         TPS_LOG_MAX=${2:-}
         shift 2
         ;;
+      -*)
+        tps_usage_die "flip: unknown option: $arg"
+        ;;
       *)
-        tps_usage_die "flip: unknown argument: $arg"
+        tps_usage_die "flip: unexpected argument: $arg"
         ;;
     esac
   done
@@ -1122,7 +1319,7 @@ tps_pick_session() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     [ "$name" = "$cur" ] && continue
-    cmd="$(tps_shquote "$self") popup $(tps_shquote "$name")"
+    cmd="$(tps_shquote "$self") popup -t $(tps_shquote "$name")"
     items+=("$name" "" "run-shell \"$(tps_tmux_shquote "$cmd")\"")
   done < <(tps_tmux list-sessions -F '#{session_name}' 2>/dev/null)
 
@@ -1151,12 +1348,23 @@ cmd_list() {
         long=1
         shift
         ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
+        ;;
       --log)
         TPS_LOG=${2:-}
         shift 2
         ;;
+      --max-size)
+        TPS_LOG_MAX=${2:-}
+        shift 2
+        ;;
+      -*)
+        tps_usage_die "list: unknown option: $arg"
+        ;;
       *)
-        tps_usage_die "list: unknown argument: $arg"
+        tps_usage_die "list: unexpected argument: $arg"
         ;;
     esac
   done
@@ -1176,8 +1384,8 @@ cmd_list() {
   local clients
   clients=$(tps_tmux list-clients -F '#{client_tty}' 2>/dev/null)
 
-  printf '%-24s %-8s %-8s %-5s %s\n' SESSION ATTACHED AGE POPUP LAST
-  local s attached age popped popup_tty last name value line
+  printf 'session\tattached\tage\tpopup\tlast\n'
+  local s attached age popped popup_tty last name value line popup
   while IFS= read -r s; do
     [ -n "$s" ] || continue
     attached=$(tps_tmux list-clients -F '#{client_session}' 2>/dev/null |
@@ -1194,7 +1402,7 @@ cmd_list() {
       popup=no
     fi
     last=$(tps_stamp "$popped")
-    printf '%-24s %-8s %-8s %-5s %s\n' "$s" "$attached" "$age" "$popup" "$last"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$s" "$attached" "$age" "$popup" "$last"
     if [ "$long" -eq 1 ]; then
       while IFS= read -r line; do
         [ -n "$line" ] || continue
@@ -1203,7 +1411,7 @@ cmd_list() {
         case $value in
           \"*\") value=${value#\"} ; value=${value%\"} ;;
         esac
-        printf '  %s=%s\n' "$name" "$value"
+        printf '%s\t%s\t%s\n' "$s" "$name" "$value"
       done < <(tps_tmux show-options -t "$s" 2>/dev/null | grep '^@tum-' | sort)
     fi
   done <<<"$names"
@@ -1213,51 +1421,90 @@ cmd_list() {
 # tps status
 # --------------------------------------------------------------------------
 cmd_status() {
-  local session=""
+  local target="" arg
   while [ $# -gt 0 ]; do
-    case $1 in
+    arg=$1
+    case $arg in
       -h|--help)
         tps_help_status
         return 0
+        ;;
+      -t|--target)
+        [ $# -ge 2 ] || tps_usage_die "status: -t needs a target"
+        target=$2
+        shift 2
+        ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
         ;;
       --log)
         TPS_LOG=${2:-}
         shift 2
         ;;
+      --max-size)
+        TPS_LOG_MAX=${2:-}
+        shift 2
+        ;;
       -*)
-        tps_usage_die "status: unknown option: $1"
+        tps_usage_die "status: unknown option: $arg"
         ;;
       *)
-        [ -z "$session" ] || tps_usage_die "status: one session only"
-        session=$1
-        shift
+        tps_usage_die "status: use -t TARGET (no positional target)"
         ;;
     esac
   done
 
-  [ -n "$session" ] || session=$(tps_current_session)
-  [ -n "$session" ] || tps_usage_die "status: name a session"
+  local session window pane kind filter_window="" filter_pane=""
+  if [ -n "$target" ]; then
+    tps_parse_target "$target" ||
+      tps_usage_die "status: -t requires session or session:window[.pane]"
+    session=$TPS_TARGET_SESSION
+    window=$TPS_TARGET_WINDOW
+    pane=$TPS_TARGET_PANE
+    kind=$TPS_TARGET_KIND
+    tps_target_exists "$target" ||
+      tps_die 1 "status: no such target: $target"
+    [ "$kind" = window ] || [ "$kind" = pane ] && filter_window=$window
+    [ "$kind" = pane ] && filter_pane=$pane
+  else
+    session=$(tps_current_session)
+    [ -n "$session" ] || tps_usage_die "status: give -t TARGET or run inside tmux"
+  fi
+
   tps_session_exists "$session" ||
     tps_die 1 "status: no such session: $session"
 
   tps_session_log "$session"
-  tps_log "status: session=$session"
+  tps_log "status: target=${target:-$session}"
+
+  local here_pane="" here_win=""
+  if [ -n "${TMUX_PANE:-}" ]; then
+    here_win=$(tps_tmux display-message -p -t "$TMUX_PANE" '#{window_index}' 2>/dev/null)
+    here_pane=$(tps_tmux display-message -p -t "$TMUX_PANE" '#{pane_index}' 2>/dev/null)
+  fi
 
   local data
   data=$(tps_tmux list-panes -s -t "=$session" \
     -F '#{window_index}	#{pane_index}	#{session_name}:#{window_index}.#{pane_index}	#{pane_current_command}	#{pane_active}' 2>/dev/null) ||
     tps_die 1 "status: cannot read the panes of $session"
 
-  local windows
-  windows=$(printf '%s\n' "$data" | cut -f1 | sort -u | wc -l | tr -d ' ')
-  printf 'session: %s (%s windows, %s panes)\n' \
-    "$session" "$windows" "$(printf '%s\n' "$data" | wc -l | tr -d ' ')"
-  printf '%-4s %-5s %-20s %-16s %s\n' WIN PANE TARGET COMMAND ACTIVE
-  local w p target cmd active
-  while IFS='	' read -r w p target cmd active; do
+  printf 'window\tpane\ttarget\tcommand\tactive\there\n'
+  local w p tgt cmd active here
+  while IFS='	' read -r w p tgt cmd active; do
     [ -n "$w" ] || continue
-    printf '%-4s %-5s %-20s %-16s %s\n' "$w" "$p" "$target" "$cmd" \
-      "$([ "$active" = 1 ] && echo yes || echo no)"
+    if [ -n "$filter_window" ] && [ "$w" != "$filter_window" ]; then
+      continue
+    fi
+    if [ -n "$filter_pane" ] && [ "$p" != "$filter_pane" ]; then
+      continue
+    fi
+    here=no
+    if [ -n "$here_win" ] && [ "$w" = "$here_win" ] && [ "$p" = "$here_pane" ]; then
+      here=yes
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$w" "$p" "$tgt" "$cmd" \
+      "$([ "$active" = 1 ] && echo yes || echo no)" "$here"
   done <<<"$data"
 }
 
@@ -1272,6 +1519,11 @@ cmd_wait() {
       -h|--help)
         tps_help_wait
         return 0
+        ;;
+      -t|--target)
+        [ $# -ge 2 ] || tps_usage_die "wait: -t needs a target"
+        target=$2
+        shift 2
         ;;
       --timeout)
         [ $# -ge 2 ] || tps_usage_die "wait: --timeout needs a value"
@@ -1288,23 +1540,28 @@ cmd_wait() {
         poll=$2
         shift 2
         ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
+        ;;
       --log)
         TPS_LOG=${2:-}
+        shift 2
+        ;;
+      --max-size)
+        TPS_LOG_MAX=${2:-}
         shift 2
         ;;
       -*)
         tps_usage_die "wait: unknown option: $arg"
         ;;
       *)
-        [ -z "$target" ] || tps_usage_die "wait: one target only"
-        target=$arg
-        shift
+        tps_usage_die "wait: use -t TARGET (no positional target)"
         ;;
     esac
   done
 
-  [ -n "$target" ] || tps_usage_die \
-    "wait: name a session, a window (session:window) or a pane (session:window.pane)"
+  [ -n "$target" ] || tps_usage_die "wait: -t TARGET is required"
   case $timeout in
     ''|*[!0-9]*) tps_usage_die "wait: --timeout takes a number of seconds" ;;
   esac
@@ -1315,14 +1572,9 @@ cmd_wait() {
     ''|*[!0-9.]*|*.*.*) tps_usage_die "wait: --poll takes a number of seconds" ;;
   esac
 
-  # A target names a session, a window or a pane, as for "tps close":
-  # "s" the session, "s:w" the window, "s:w.p" the pane.
-  local session=${target%%:*} kind id=""
-  case $target in
-    *.*) kind=pane ;;
-    *:*) kind=window ;;
-    *) kind=session ;;
-  esac
+  tps_parse_target "$target" ||
+    tps_usage_die "wait: -t requires session or session:window[.pane]"
+  local session=$TPS_TARGET_SESSION kind=$TPS_TARGET_KIND id=""
   tps_session_log "$session"
   tps_session_exists "$session" ||
     tps_die 1 "wait: no such session: $session"
@@ -1335,13 +1587,12 @@ cmd_wait() {
     window)
       id=$(tps_tmux list-windows -t "$session" \
         -F '#{window_index}|#{window_id}|#{window_name}' 2>/dev/null |
-        awk -F'|' -v w="${target#*:}" '$1 == w || $3 == w { print $2; exit }')
+        awk -F'|' -v w="$TPS_TARGET_WINDOW" '$1 == w || $3 == w { print $2; exit }')
       [ -n "$id" ] || tps_die 1 "wait: no such window: $target"
       ;;
     pane)
-      win_part=${target%.*}
-      win_part=${win_part#*:}
-      pane_part=${target##*.}
+      win_part=$TPS_TARGET_WINDOW
+      pane_part=$TPS_TARGET_PANE
       id=$(tps_tmux list-panes -t "$session:$win_part" \
         -F '#{pane_index}|#{pane_id}' 2>/dev/null |
         awk -F'|' -v p="$pane_part" '$1 == p || $2 == p { print $2; exit }')
@@ -1412,6 +1663,139 @@ cmd_wait() {
 }
 
 # --------------------------------------------------------------------------
+# tps current-popup
+# --------------------------------------------------------------------------
+cmd_current_popup() {
+  local quiet=0 arg
+  while [ $# -gt 0 ]; do
+    arg=$1
+    case $arg in
+      -h|--help)
+        cat <<'EOF'
+tps current-popup [-q]
+
+Print the target shown by this client's popup: session, session:window,
+or session:window.pane when a pane is zoomed. Prints nothing if no popup
+is open.
+
+  -q, --quiet  Exit 0 when a popup is open, 1 otherwise; no output.
+EOF
+        return 0
+        ;;
+      -q|--quiet)
+        quiet=1
+        shift
+        ;;
+      --log)
+        TPS_LOG=${2:-}
+        shift 2
+        ;;
+      -*)
+        tps_usage_die "current-popup: unknown option: $arg"
+        ;;
+      *)
+        tps_usage_die "current-popup: unexpected argument: $arg"
+        ;;
+    esac
+  done
+
+  local shown
+  shown=$(tps_popup_target)
+  if [ "$quiet" -eq 1 ]; then
+    [ -n "$shown" ]
+    return $?
+  fi
+  if [ -n "$shown" ]; then
+    printf '%s\n' "$shown"
+  fi
+  return 0
+}
+
+# --------------------------------------------------------------------------
+# tps exec — run commands inside an existing session (simple path)
+# --------------------------------------------------------------------------
+# Full layout integration comes later via tmux-layout-dsl. For now exec is
+# the former "run --session" path: require -t, reject --name/--no-keep.
+cmd_exec() {
+  local target="" size="" split=0 layout="" arg
+  local -a cmds=()
+  while [ $# -gt 0 ]; do
+    arg=$1
+    case $arg in
+      -h|--help)
+        cat <<'EOF'
+tps exec -t TARGET [--size S] -- <cmd>...
+
+Run commands inside an existing session or window. TARGET is required
+(session or session:window). Without a window, a new window named run is
+created. Commands run sequentially in one pane.
+
+Multi-pane layouts will use --layout-file / --layout once the shared
+layout DSL project is integrated.
+EOF
+        return 0
+        ;;
+      -t|--target)
+        [ $# -ge 2 ] || tps_usage_die "exec: -t needs a target"
+        target=$2
+        shift 2
+        ;;
+      --size)
+        [ $# -ge 2 ] || tps_usage_die "exec: --size needs a value"
+        size=$2
+        shift 2
+        ;;
+      --split)
+        split=1
+        shift
+        ;;
+      --layout)
+        [ $# -ge 2 ] || tps_usage_die "exec: --layout needs a value"
+        layout=$2
+        shift 2
+        ;;
+      -q|--quiet)
+        TPS_QUIET=1
+        shift
+        ;;
+      --log)
+        TPS_LOG=${2:-}
+        shift 2
+        ;;
+      --)
+        shift
+        cmds=("$@")
+        break
+        ;;
+      -*)
+        tps_usage_die "exec: unknown option: $arg"
+        ;;
+      *)
+        tps_usage_die "exec: put the commands after --"
+        ;;
+    esac
+  done
+
+  [ -n "$target" ] || tps_usage_die "exec: -t TARGET is required"
+  [ ${#cmds[@]} -gt 0 ] || tps_usage_die "exec: give at least one command after --"
+  tps_parse_target "$target" ||
+    tps_usage_die "exec: -t requires session or session:window"
+  [ "$TPS_TARGET_KIND" != pane ] ||
+    tps_usage_die "exec: pane targets are not supported yet; use session or session:window"
+  tps_session_exists "$TPS_TARGET_SESSION" ||
+    tps_die 1 "exec: no such session: $TPS_TARGET_SESSION"
+
+  # Delegate to the existing-session branch of run via synthesized flags.
+  local -a run_args=(--session "$TPS_TARGET_SESSION")
+  [ -n "$TPS_TARGET_WINDOW" ] && run_args+=(--window "$TPS_TARGET_WINDOW")
+  [ -n "$size" ] && run_args+=(--size "$size")
+  [ "$split" -eq 1 ] && run_args+=(--split)
+  [ -n "$layout" ] && run_args+=(--layout "$layout")
+  run_args+=(-- "${cmds[@]}")
+  cmd_run "${run_args[@]}"
+}
+
+# --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 main() {
@@ -1430,6 +1814,11 @@ main() {
         --max-size)
           TPS_LOG_MAX=${2:-}
           shift 2
+          continue
+          ;;
+        -q|--quiet)
+          TPS_QUIET=1
+          shift
           continue
           ;;
         -V|--version)
@@ -1462,11 +1851,13 @@ main() {
     popup) cmd_popup "${args[@]}" ;;
     _popup-shell) cmd_popup_shell "${args[@]}" ;;
     run) cmd_run "${args[@]}" ;;
+    exec) cmd_exec "${args[@]}" ;;
     close) cmd_close "${args[@]}" ;;
     flip) cmd_flip "${args[@]}" ;;
     list) cmd_list "${args[@]}" ;;
     status) cmd_status "${args[@]}" ;;
     wait) cmd_wait "${args[@]}" ;;
+    current-popup) cmd_current_popup "${args[@]}" ;;
     -V|--version|version)
       printf 'tps %s\n' "$TPS_VERSION"
       ;;
