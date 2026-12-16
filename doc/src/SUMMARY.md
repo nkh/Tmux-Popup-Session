@@ -8,11 +8,13 @@
 
 - [tps popup](commands/popup.md)
 - [tps run](commands/run.md)
+- [tps exec](commands/exec.md)
 - [tps close](commands/close.md)
 - [tps flip](commands/flip.md)
 - [tps list](commands/list.md)
 - [tps status](commands/status.md)
 - [tps wait](commands/wait.md)
+- [tps current-popup](commands/current-popup.md)
 
 # Reference
 

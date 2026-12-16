@@ -1,25 +1,24 @@
-# bash completion for tps.
+# bash completion for tps
 #
-# Load it in the current shell:
 #   source completion/tps.bash
 #
-# Or install it with "make install" and start a new shell.
-#
-# Each command completes its own options and its own kind of argument:
-#   popup, status   session names
-#   close, wait     session, session:window and session:window.pane
-#   flip            no argument
-#   list            the -l and --long options
-#   run             sessions for --session, windows for --window,
-#                   layouts for --layout
-#
-# The completion reads the sessions from "tps list" and the windows and
-# panes from tmux, so it also works with TPS_SOCKET and TPS_TMUX_BIN.
+# Completes subcommands, global and per-command options, and values for
+# -t / --target (session, session:window, session:window.pane).
+# Targets are never completed as positionals — only after -t / --target.
 
-_tps_commands="popup run close flip list status wait"
+_tps_commands="popup run exec close flip list status wait current-popup"
 _tps_layouts="even-horizontal even-vertical main-horizontal main-vertical tiled"
 
-# tmux on the same server as tps.
+# Options that take a separate argument (skip the next word when scanning).
+_tps_opt_takes_value() {
+  case $1 in
+    --log|--max-size|-t|--target|--size|--timeout|--grace|--poll|--name|--session|--window|--layout)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 _tps_tmux() {
   local bin=${TPS_TMUX_BIN:-tmux}
   local -a sock=()
@@ -27,7 +26,6 @@ _tps_tmux() {
   "$bin" ${sock[@]+"${sock[@]}"} "$@" 2>/dev/null
 }
 
-# Add every line of stdin that starts with $1 to COMPREPLY.
 _tps_match() {
   local cur=$1 s
   while IFS= read -r s; do
@@ -38,25 +36,29 @@ _tps_match() {
   done
 }
 
-# Session names, from "tps list" so that TPS_SOCKET and a wrapper agree.
+# Session names from "tps list" (TSV: header then session in field 1).
 _tps_sessions() {
   local bin=$1 cur=$2
-  _tps_match "$cur" < <("$bin" list 2>/dev/null | awk 'NR > 1 { print $1 }')
+  _tps_match "$cur" < <("$bin" list 2>/dev/null | awk -F'\t' 'NR > 1 && NF { print $1 }')
 }
 
-# Window targets, "session:window". $2 limits them to one session.
+# session:index and session:name for windows.
 _tps_windows() {
   local cur=$1 sess=${2:-}
   if [ -n "$sess" ]; then
-    _tps_match "$cur" < <(_tps_tmux list-windows -t "$sess" \
-      -F '#{session_name}:#{window_index}')
+    _tps_match "$cur" < <(
+      _tps_tmux list-windows -t "$sess" -F '#{session_name}:#{window_index}'
+      _tps_tmux list-windows -t "$sess" -F '#{session_name}:#{window_name}'
+    )
   else
-    _tps_match "$cur" < <(_tps_tmux list-windows -a \
-      -F '#{session_name}:#{window_index}')
+    _tps_match "$cur" < <(
+      _tps_tmux list-windows -a -F '#{session_name}:#{window_index}'
+      _tps_tmux list-windows -a -F '#{session_name}:#{window_name}'
+    )
   fi
 }
 
-# Pane targets, "session:window.pane". $2 limits them to one session.
+# session:window.pane targets.
 _tps_panes() {
   local cur=$1 sess=${2:-}
   if [ -n "$sess" ]; then
@@ -68,12 +70,26 @@ _tps_panes() {
   fi
 }
 
-# Everything "tps close" and "tps wait" take: sessions, windows and panes.
+# Progressive target completion after -t / --target.
 _tps_targets() {
   local bin=$1 cur=$2
-  _tps_sessions "$bin" "$cur"
-  _tps_windows "$cur"
-  _tps_panes "$cur"
+  case $cur in
+    *:*.*|*:.%)
+      _tps_panes "$cur"
+      ;;
+    *:*)
+      local sess=${cur%%:*}
+      _tps_windows "$cur" "$sess"
+      _tps_panes "$cur" "$sess"
+      ;;
+    *)
+      _tps_sessions "$bin" "$cur"
+      # Also allow typing session:… in one go once the name is known.
+      if [ -n "$cur" ]; then
+        _tps_windows "$cur"
+      fi
+      ;;
+  esac
 }
 
 _tps() {
@@ -82,14 +98,21 @@ _tps() {
   cur=${COMP_WORDS[COMP_CWORD]}
   prev=${COMP_WORDS[COMP_CWORD-1]}
 
-  # Find the command. The global options and their values come before it.
+  # Find the subcommand; skip global option values.
   for ((i = 1; i < COMP_CWORD; i++)); do
     w=${COMP_WORDS[i]}
-    if [ "$skip" -eq 1 ]; then skip=0; continue; fi
+    if [ "$skip" -eq 1 ]; then
+      skip=0
+      continue
+    fi
     case $w in
       --) break ;;
-      --log|--max-size) skip=1 ;;
-      -*) ;;
+      -q|--quiet|-h|--help|-V|--version) ;;
+      -*)
+        if _tps_opt_takes_value "$w"; then
+          skip=1
+        fi
+        ;;
       *)
         if [ -z "$cmd" ]; then
           cmd=$w
@@ -99,15 +122,23 @@ _tps() {
     esac
   done
 
+  # No subcommand yet: complete commands and global options.
   if [ -z "$cmd" ]; then
-    COMPREPLY=($(compgen -W "$_tps_commands --version --help --log --max-size" \
+    case $prev in
+      --log)
+        COMPREPLY=($(compgen -f -- "$cur"))
+        return 0
+        ;;
+      --max-size)
+        return 0
+        ;;
+    esac
+    COMPREPLY=($(compgen -W "$_tps_commands -h --help -V --version --log --max-size -q --quiet" \
       -- "$cur"))
     return 0
   fi
 
-  [ "$skip" -eq 1 ] && return 0
-
-  # A value, not an option name.
+  # Value of a global or command option that takes an argument.
   case $prev in
     --log)
       COMPREPLY=($(compgen -f -- "$cur"))
@@ -120,12 +151,16 @@ _tps() {
       COMPREPLY=($(compgen -W "$_tps_layouts" -- "$cur"))
       return 0
       ;;
+    -t|--target)
+      _tps_targets "${COMP_WORDS[0]}" "$cur"
+      return 0
+      ;;
     --session)
+      # Legacy run path (still used by exec internally).
       _tps_sessions "${COMP_WORDS[0]}" "$cur"
       return 0
       ;;
     --window)
-      # A window of the session that --session names, when there is one.
       local want="" j val=0
       for ((j = cmd_at + 1; j < COMP_CWORD; j++)); do
         w=${COMP_WORDS[j]}
@@ -134,84 +169,81 @@ _tps() {
           continue
         fi
         case $w in
-          --session)
+          --session|-t|--target)
             want=${COMP_WORDS[j+1]:-}
+            want=${want%%:*}
             val=1
             ;;
-          --window|--layout|--size|--timeout|--grace|--poll|--name|--log|--max-size)
-            val=1
+          *)
+            if _tps_opt_takes_value "$w"; then
+              val=1
+            fi
             ;;
         esac
       done
-      _tps_windows "$cur" "$want"
+      if [ -n "$want" ]; then
+        _tps_match "$cur" < <(
+          _tps_tmux list-windows -t "$want" -F '#{window_index}'
+          _tps_tmux list-windows -t "$want" -F '#{window_name}'
+        )
+      else
+        _tps_windows "$cur"
+      fi
       return 0
       ;;
   esac
 
-  # Count the arguments of the command, so a second one is not offered.
-  local pos=0 j val=0
+  # After --, nothing more to complete for run/exec.
+  local j
   for ((j = cmd_at + 1; j < COMP_CWORD; j++)); do
-    w=${COMP_WORDS[j]}
-    if [ "$val" -eq 1 ]; then val=0; continue; fi
-    case $w in
-      --) return 0 ;;
-      --session|--window|--layout|--size|--timeout|--grace|--poll|--name|--log|--max-size)
-        val=1
-        ;;
-      -*) ;;
-      *) pos=$((pos + 1)) ;;
-    esac
+    if [ "${COMP_WORDS[j]}" = "--" ]; then
+      return 0
+    fi
   done
 
-  local opts="" kind=""
+  local opts=""
   case $cmd in
     popup)
-      opts="--window --size --log --max-size --help"
-      kind=session
+      opts="-t --target --size -q --quiet --log --max-size -h --help"
       ;;
     run)
-      opts="--session --window --layout --split --size --no-keep --name --log --max-size --help"
+      opts="--name --size --split --layout --no-keep -q --quiet --log --max-size -h --help --"
+      ;;
+    exec)
+      opts="-t --target --size --split --layout -q --quiet --log --max-size -h --help --"
       ;;
     close)
-      opts="--save-size --kill --log --max-size --help"
-      kind=target
+      opts="-t --target --save-size --kill --force -q --quiet --log --max-size -h --help"
       ;;
     flip)
-      opts="--log --max-size --help"
+      opts="-q --quiet --log --max-size -h --help"
       ;;
     list)
-      opts="-l --long --log --max-size --help"
+      opts="-l --long -q --quiet --log --max-size -h --help"
       ;;
     status)
-      opts="--log --max-size --help"
-      kind=session
+      opts="-t --target -q --quiet --log --max-size -h --help"
       ;;
     wait)
-      opts="--timeout --grace --poll --log --max-size --help"
-      kind=target
+      opts="-t --target --timeout --grace --poll -q --quiet --log --max-size -h --help"
+      ;;
+    current-popup)
+      opts="-q --quiet --log -h --help"
       ;;
     *)
       return 0
       ;;
   esac
 
+  # Typing a flag: complete options only (never bare session names).
   if [[ $cur == -* ]]; then
     COMPREPLY=($(compgen -W "$opts" -- "$cur"))
     return 0
   fi
 
-  # Options are still useful once the argument is there; a second argument
-  # is not, because every command takes one.
-  if [ "$pos" -gt 0 ]; then
-    [ -z "$cur" ] && COMPREPLY=($(compgen -W "$opts" -- "$cur"))
-    return 0
-  fi
-
-  case $kind in
-    session) _tps_sessions "${COMP_WORDS[0]}" "$cur" ;;
-    target) _tps_targets "${COMP_WORDS[0]}" "$cur" ;;
-    *) [ -z "$cur" ] && COMPREPLY=($(compgen -W "$opts" -- "$cur")) ;;
-  esac
+  # Empty word: offer options (including -t). Do not invent positional targets.
+  COMPREPLY=($(compgen -W "$opts" -- "$cur"))
+  return 0
 }
 
 complete -F _tps tps

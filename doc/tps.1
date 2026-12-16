@@ -1,729 +1,255 @@
-.\" tps.1 - manual page for tps, a tmux session in a popup.
-.\"
-.\" Render it with:  man -l doc/tps.1
-.\" Install it with: make install   (doc/tps.1 goes to share/man/man1)
+.\" tps.1 — manual page for tps
+.\" Render: man -l doc/tps.1
 .TH TPS 1 "December 2026" "tps 0.1.0" "User Commands"
 .SH NAME
-tps \- show a tmux session, window or pane in a popup
+tps \- show a tmux session in a popup
 .SH SYNOPSIS
 .B tps
-.RI [ \-h | \-\-help ]
+[\fIglobal\-options\fR] \fIcommand\fR [\fIoptions\fR]
+.PP
+.B tps popup
+[\fB\-t\fR \fITARGET\fR] [\fB\-\-size\fR \fIS\fR]
 .br
-.B tps
-.RB [ \-V | \-\-version ]
+.B tps run
+[\fB\-\-name\fR \fIN\fR] [\fB\-\-size\fR \fIS\fR] [\fB\-\-no\-keep\fR] \fB\-\-\fR \fIcmd\fR...
 .br
-.B tps
-.B popup
-.RI [ session ]
-.RB [ \-\-window
-.IR W ]
-.RB [ \-\-size
-.IR S ]
+.B tps exec
+\fB\-t\fR \fITARGET\fR [\fB\-\-size\fR \fIS\fR] \fB\-\-\fR \fIcmd\fR...
 .br
-.B tps
-.B run
-.RB [ \-\-session
-.IR S ]
-.RB [ \-\-window
-.IR W ]
-.RB [ \-\-split ]
-.RB [ \-\-layout
-.IR L ]
-.RB [ \-\-size
-.IR S ]
-.RB [ \-\-no\-keep ]
-.RB [ \-\-name
-.IR N ]
-.B \-\-
-.I cmd
-.RI [ cmd ...]
+.B tps close
+[\fB\-t\fR \fITARGET\fR] [\fB\-\-save\-size\fR] [\fB\-\-kill\fR] [\fB\-\-force\fR]
 .br
-.B tps
-.B close
-.RB [ \-\-save\-size ]
-.RB [ \-\-kill ]
-.RI [ target ]
+.B tps flip
 .br
-.B tps
-.B flip
+.B tps list
+[\fB\-l\fR]
 .br
-.B tps
-.B list
-.RB [ \-l | \-\-long ]
+.B tps status
+[\fB\-t\fR \fITARGET\fR]
 .br
-.B tps
-.B status
-.RI [ session ]
+.B tps wait
+\fB\-t\fR \fITARGET\fR [\fB\-\-timeout\fR \fIN\fR] [\fB\-\-grace\fR \fIN\fR] [\fB\-\-poll\fR \fIS\fR]
 .br
-.B tps
-.B wait
-.I target
-.RB [ \-\-timeout
-.IR N ]
-.RB [ \-\-grace
-.IR N ]
-.RB [ \-\-poll
-.IR S ]
+.B tps current\-popup
+[\fB\-q\fR]
 .SH DESCRIPTION
 .B tps
-puts a tmux session in a popup, closes the popup again, starts a session
-for a list of commands and adds commands to a session that is already
-there.
-A popup is a client of its own, so the session that you work in stays as
-it is, with its own client.
+shows a tmux session in a popup, runs commands in new or existing sessions,
+and closes or waits on targets. The session keeps running while the popup is
+closed.
 .PP
-.B tps
-keeps no registry.
-Every fact comes from tmux: the sessions, the clients, the windows and the
-panes.
-Every setting lives in the user options
-.BR @tum\-*
-of the session.
+There is no registry. State lives in tmux user options
+.RB ( @tum\-* )
+on each session. Kill the session and nothing is left behind.
 .PP
-Most commands need a tmux client.
-Run them from a shell inside tmux, or from a key binding.
-From a plain shell the commands that show a popup fail with an error and
-exit code 1.
-.B tps list
-and
-.B tps status
-only read, so they also work outside tmux.
-.PP
-Every command takes
-.BR \-\-help .
-To read the help of one command, type
-.BI "tps " command " \-\-help" .
-.SH COMMANDS
-.TP
-.B popup \fR[\fIsession\fR] [\fB\-\-window\fR \fIW\fR] [\fB\-\-size\fR \fIS\fR]
-Show a session in a popup.
-Give the name of the session.
-With no name,
-.B tps
-shows the only other session.
-When there are more, it opens a menu of the other sessions, and a pick
-opens that session in a popup.
-.B tps
-never puts the session of the current client into the popup by default.
-.IP
-.B \-\-window \fIW\fR
-shows window
-.I W
-of the session.
-The default is
-.BR @tum\-window ,
-then the current window of the session.
-.IP
-.B \-\-size \fIS\fR
-sets the size of the popup.
-The default is
-.BR @tum\-size ,
-then the
-.B size
-key of the config file, then
-.BR 90%x90% .
-.IP
-.B tps popup
-writes
-.BR @tum\-window ,
-.B @tum\-popped
-and
-.BR @tum\-last .
-It does not change
-.BR @tum\-size ;
-use
-.B tps close \-\-save\-size
-to keep a new size.
-.IP
-tmux allows one popup for each client, so
-.B tps
-refuses to open a popup from inside a popup.
-.TP
-.B run \fR[\fIoptions\fR] \fB\-\-\fR \fIcmd\fR...
-Run commands in a popup.
-The commands go in one of two places.
-.IP
-A new session, when you give no
-.BR \-\-session .
-The commands run in one pane, one after the other.
-A command runs only when the command before it exited with 0.
-.B tps run
-prints each command before it runs it, as
-.RB [ tps ]
-.IR cmd .
-.IP
-An existing session, when you give
-.BR \-\-session .
-.IP
-.B \-\-session \fIS\fR
-adds the commands to the session
-.I S
-instead of starting a session.
-Without
-.BR \-\-window ,
-a new window named
-.B run
-in
-.I S
-runs the commands one after the other.
-With
-.B \-\-window \fIW\fR,
-each command gets a new pane in window
-.I W
-and the commands run at the same time.
-.B tps
-sets no
-.B @tum\-*
-option on a session that it did not start, and exits 0 after the popup
-closes.
-.IP
-.B \-\-window \fIW\fR
-shows window
-.I W
-in the popup.
-With
-.BR \-\-session ,
-it also names the window that gets the new panes.
-.IP
-.B \-\-split
-gives each command its own pane, so the commands run at the same time.
-In a window from
-.BR \-\-window ,
-each command always gets its own pane.
-.IP
-.B \-\-layout \fIL\fR
-arranges the panes with a tmux layout:
-.BR even\-horizontal ,
-.BR even\-vertical ,
-.BR main\-horizontal ,
-.B main\-vertical
+Targets are always given with
+.B \-t
+/
+.BR \-\-target :
+.IR session ,
+.IR session:window ,
 or
-.BR tiled .
-Any other value is a usage error.
-.IP
-.B \-\-no\-keep
-kills the session when a command fails.
-It applies to a session that
-.B tps run
-starts, not to one from
-.BR \-\-session .
-.IP
-.B \-\-name \fIN\fR
-names a new session.
-The default is
-.BR tps\-run\-<pid> .
-The name cannot hold
-.B :
-or
-.BR . .
-The option does not work with
-.BR \-\-session .
-.IP
-On a failure the session stays, with the error on its screen, and
-.B tps run
-exits with the exit code of the failing command.
-.B tps
-writes that code to
-.BR @tum\-rc .
-.TP
-.B close \fR[\fB\-\-save\-size\fR] [\fB\-\-kill\fR] [\fItarget\fR]
-Close the popup.
-The session keeps running.
-It works from inside the popup and from the client that opened the popup.
-.IP
-The target names what to close:
-.RS
-.IP \(bu 2
-.IR session :
-close the popup.
-With
-.BR \-\-kill ,
-kill the session.
-.IP \(bu 2
-.IR session:window :
-close that window, with
-.BR kill\-window .
-.IP \(bu 2
-.IR session:window.pane :
-close that pane, with
-.BR kill\-pane .
-.RE
-.IP
-tmux accepts an index, a name or an id for the window and the pane, for
-example
-.BR work:1 ,
-.B work:logs
-or
-.BR work:1.0 .
-.IP
-.B \-\-save\-size
-copies
-.B @tum\-last
-to
-.BR @tum\-size ,
-so the next popup keeps the size of this one.
-.IP
-.B \-\-kill
-kills the session.
-A bare
-.B tps close
-never ends the session you work in: a session goes away only when you name
-it and add
-.BR \-\-kill ,
-or when a popup that you are in shows it.
-.TP
-.B flip
-Flip the popup.
-When a popup is open, close it.
-When no popup is open, show the newest session that
-.B tps run
-started, in a popup.
-.IP
-That session holds
-.BR @tum\-cmd .
-A session that only received work from
-.B tps run \-\-session
-holds no such option, and
-.B tps flip
-never picks it.
-.IP
-With no popup and no run session,
-.B tps flip
-closes the popup of this client, or exits 1 with an error.
-.IP
-tmux allows one popup for each client, so a popup that shows another
-session closes first; press the key again for the run session.
-.TP
-.B list \fR[\-l | \-\-long]
-Print one line for each session, with the name, the attached state, the
-age, the popup state and the time of the last popup.
-.IP
-.BR \-l ", " \-\-long
-adds the
-.B @tum\-*
-options of the session, as
-.BI name=value
-lines with two spaces in front, under the line of the session.
-A session with no
-.B @tum\-*
-option shows no extra line.
-This is the way to read the data of a session; there is no separate
-command for it.
-.TP
-.B status \fR[\fIsession\fR]
-Print the windows and the panes of a session, with the target and the
-command of each pane.
-The default is the session that tmux picks, which is the current session
-inside tmux.
-.TP
-.B wait \fItarget\fR [\fB\-\-timeout\fR \fIN\fR] [\fB\-\-grace\fR \fIN\fR] [\fB\-\-poll\fR \fIS\fR]
-Wait until a target closes.
-A target is a session
-.RI ( work ),
-a window
-.RI ( work:build )
-or a pane
-.RI ( work:build.1 ).
-A window target takes an index or a name; a pane target takes an index or
-an id.
-.IP
-The exit code is the exit code of the command that ran in the window or
-the pane.
-For a session, the exit code is 0 when the session is gone.
-.IP
-.B \-\-timeout \fIN\fR
-stops the wait after
-.I N
-seconds; the default is 60.
-.B \-\-grace \fIN\fR
-sets the grace period; the default is 5 seconds.
-.B \-\-poll \fIS\fR
-sets the seconds between two checks; the default is 0.2.
-A larger value costs less; a smaller value reacts faster.
-.IP
-On a timeout
-.B tps
-prints a message, waits the grace period, kills the target and exits 124.
-.IP
-.B tps
-polls the target, because tmux has no command that waits for a window or a
-pane to close.
-.B tmux wait\-for
-waits for a channel, and the command must signal that channel itself.
-.IP
-So that the exit code is readable after the command ends,
-.B tps
-sets
-.B remain\-on\-exit on
-for the window or the pane, and then removes the target.
-.SH TARGETS
-A target names a session, a window or a pane.
-.sp
-.RS
-.nf
-work            the session
-work:build      a window of the session
-work:build.1    a pane of a window
-.fi
-.RE
+.IR session:window.pane .
+There are no positional targets.
 .PP
-The form decides what
-.B tps close
-closes and what
-.B tps wait
-waits for.
-.B tps close
-and
-.B tps wait
-take all three forms.
-.B tps status
-takes a session name only.
-.SH OPTIONS
-These options work before or after the command name.
+Popups use
+.B display\-popup \-EE
+so Escape closes the popup by default.
+.SH GLOBAL OPTIONS
 .TP
-.B \-\-log \fIfile\fR
-Write a line to
-.I file
-for each action.
-A session option
-.B @tum\-log
-gives a file when the option is absent.
+.BI \-\-log \ file
+Append a log line for each action.
 .TP
-.B \-\-max\-size \fIn\fR
-Stop writing to the log when it reaches
+.BI \-\-max\-size \ n
+Stop writing to the log after
 .I n
 bytes.
 .TP
-.BR \-\-version ", " \-V
-Print the version and exit.
+.BR \-q ", " \-\-quiet
+Suppress non\-error messages.
 .TP
-.BR \-\-help ", " \-h
-Print the help and exit.
-A bare
+.BR \-h ", " \-\-help
+Show the command list.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH COMMANDS
+.SS popup
+.B tps popup
+[\fB\-t\fR \fITARGET\fR] [\fB\-\-size\fR \fIS\fR]
+.PP
+Show a target in a popup.
+.IP \(bu 2
+Already showing that target: do nothing.
+.IP \(bu 2
+Popup open on something else: switch inside the existing popup.
+.IP \(bu 2
+No popup: open one.
+.PP
+A window target is selected. A pane target is selected and zoomed.
+Without
+.B \-t ,
+show the only other session, or open a menu when there are several.
+Never the session of the current client by default.
+.SS run
+.B tps run
+[\fB\-\-name\fR \fIN\fR] [\fB\-\-size\fR \fIS\fR] [\fB\-\-split\fR] [\fB\-\-layout\fR \fIL\fR] [\fB\-\-no\-keep\fR] \fB\-\-\fR \fIcmd\fR...
+.PP
+Create a new ephemeral session, run the commands, show it in a popup.
+Without
+.B \-\-split
+the commands run one after another in one pane. With
+.B \-\-split
+each command gets a pane and they run in parallel.
+.B \-\-no\-keep
+kills the session on failure; the default keeps it so you can read the error.
+.SS exec
+.B tps exec
+\fB\-t\fR \fITARGET\fR [\fB\-\-size\fR \fIS\fR] [\fB\-\-split\fR] [\fB\-\-layout\fR \fIL\fR] \fB\-\-\fR \fIcmd\fR...
+.PP
+Run commands inside an existing session or window.
+.B \-t
+is required.
+A session\-only target creates a new window named
+.BR run .
+.SS close
+.B tps close
+[\fB\-t\fR \fITARGET\fR] [\fB\-\-save\-size\fR] [\fB\-\-kill\fR] [\fB\-\-force\fR]
+.PP
+Close the popup (session keeps running), or close a window/pane named by
+.BR \-t .
+.B \-\-kill
+kills the session.
+Without
+.B \-\-force ,
+refuses to close the content currently shown in the popup or the session
+you are in.
+.SS flip
+.B tps flip
+.PP
+Toggle the newest session started by
+.BR "tps run" :
+close the popup if open, otherwise show that session. No target argument.
+.SS list
+.B tps list
+[\fB\-l\fR|\fB\-\-long\fR]
+.PP
+TSV of sessions: session, attached, age, popup, last.
+.B \-l
+adds
+.B @tum\-*
+options as extra TSV rows.
+.SS status
+.B tps status
+[\fB\-t\fR \fITARGET\fR]
+.PP
+TSV of panes: session, window, pane, target, command, active, here.
+Without
+.B \-t ,
+lists every session. With a target, filters to that session, window, or pane.
+.PP
+The command column prefers
+.B @tum\-pane\-cmd
+(set by
+.B run
+/
+.BR exec ).
+Otherwise it uses the process in the pane; if that process is a shell,
 .B tps
-prints the same text.
+tries to show a child command line.
+.SS wait
+.B tps wait
+\fB\-t\fR \fITARGET\fR [\fB\-\-timeout\fR \fIN\fR] [\fB\-\-grace\fR \fIN\fR] [\fB\-\-poll\fR \fIS\fR]
+.PP
+Block until the target closes. Exit with the command status for a window or
+pane, or 0 when a session is gone. On timeout: message, grace period, kill
+the target, exit 124.
+.SS current\-popup
+.B tps current\-popup
+[\fB\-q\fR]
+.PP
+Print the target shown by this client's popup, or nothing.
+.B \-q
+only sets the exit status (0 if a popup is open).
 .SH SIZES
-A size is
+Sizes are
 .I WxH
 or
-.IR N%xN% ,
-for example
-.B 120x40
-or
-.BR 80%x60% .
-The value
+.IR N%xN% .
 .B full
-means
-.BR 100%x100% .
-.SH OPTIONS IN TMUX
-.B tps
-stores its state in user options of the session.
-.TP
-.B @tum\-size
-The size of the next popup, when
-.B \-\-size
-is absent.
-.TP
-.B @tum\-window
-The window that the last popup showed.
-.TP
-.B @tum\-popped
-The time of the last popup, in seconds since the epoch.
-.TP
-.B @tum\-last
-The size of the last popup.
-.TP
-.B @tum\-popup
-The client tty of the popup that runs now.
-.TP
-.B @tum\-popup\-pid
-The process number of the
-.B tps _popup\-shell
-process of the popup.
-.B tps
-checks that this process still runs before it trusts
-.BR @tum\-popup .
-.TP
-.B @tum\-keep
-.B on
-or
-.B off
-for a session that
-.B tps run
-started.
-.TP
-.B @tum\-rc
-The exit code of the failing command of
-.BR "tps run" .
-.TP
-.B @tum\-cmd
-The list of commands of
-.BR "tps run" .
-.TP
-.B @tum\-log
-The log file of the session.
-.PP
-Read the options with
-.B tps list \-l
-and set one with
-.BR "tmux set-option \-t " session " @tum\-... " value .
-.SH CONFIGURATION
-.TP
-.I ~/.config/tps/config
-The config file.
-One
-.I key=value
-pair on each line;
-.B #
-starts a comment.
-.TP
-.B size
-The default size of a popup.
-.TP
-.B log
-The default log file.
-.TP
-.B log_max
-The maximum size of the log in bytes.
-.TP
-.B poll
-The default seconds between two checks of
-.BR "tps wait" .
-.PP
-A command line option always wins over the config file.
-The default config directory is set by
-.BR TPS_CONFIG_DIR .
-.TP
-.I ~/.config/tps/bindings
-The key bindings, when you copy them from
-.IR share/tps/tps\-bindings.conf .
-tmux reads this file, not
-.BR tps .
-.SH ENVIRONMENT
-.TP
-.B TPS_SOCKET
-Use another tmux server.
-.TP
-.B TPS_TMUX_BIN
-Use another tmux binary.
-The default is
-.BR tmux .
-.TP
-.B TPS_SELF
-The path of the script, for the command that runs inside the popup.
-.TP
-.B TPS_CONFIG_DIR
-The directory of the config file.
-The default is
-.BR $XDG_CONFIG_HOME/tps ,
+means the whole screen.
+Precedence:
+.BR \-\-size ,
 then
-.BR $HOME/.config/tps .
-.TP
-.B TPS_LOG
-A log file, like
-.BR \-\-log .
-.TP
-.B TMUX
-Set by tmux.
+.BR @tum\-size ,
+then
+.I size
+in
+.IR ~/.config/tps/config ,
+then
+.BR 90%x90% .
+.SH BINDINGS
+See
+.I tps\-bindings.conf
+in the distribution. Typical keys:
+.PP
+.nf
+prefix + t        tps popup
+prefix + F        tps flip
+prefix + Escape   tps close
+prefix + X        tps close \-\-kill
+.fi
+.PP
+Do not wrap these in
+.BR display\-popup ;
 .B tps
-uses it to know that it runs inside tmux.
-.TP
-.B TMUX_PANE
-Set by tmux.
-.B tps
-uses it to find the session and the window of the pane that it runs in.
+opens the popup itself.
 .SH EXIT STATUS
 .TP
-.B 0
-Success.
+0
+Success
 .TP
-.B 1
-An error: no such session, window or pane, no tmux client, the popup did
-not open.
+1
+Error
 .TP
-.B 2
-A usage error: an unknown command or option, a bad size, a bad layout, a
-missing value, a bad number of seconds.
+2
+Usage error
 .TP
-.B 3
-A missing dependency.
+3
+Missing dependency
 .TP
-.B 124
-.B tps wait
-reached its timeout and killed the target.
-.PP
-.B tps run
-exits with the exit code of the failing command.
-.SH KEY BINDINGS
-The file
-.I share/tps/tps\-bindings.conf
-holds four keys:
-.PP
-.nf
-bind\-key t      run\-shell "tps popup"
-bind\-key F      run\-shell "tps flip"
-bind\-key Escape run\-shell "tps close"
-bind\-key X      run\-shell "tps close \-\-kill"
-.fi
-.PP
-.B tps popup
-opens the menu by itself when several sessions are open, so there is no
-separate key for a menu.
-.PP
-.B tps flip
-shows the newest run session, or closes the popup, so one key toggles the
-popup of the work that you started with
-.BR "tps run" .
-.PP
-Use
-.B run\-shell
-and not
-.BR "display\-popup \-E" .
-tmux allows one popup for each client, so a popup that runs
-.B tps popup
-fails to open the popup that you asked for.
-.PP
-The file also holds
-.BR "set\-option \-s escape\-time 10" .
-tmux waits
-.B escape\-time
-milliseconds to see if ESC starts a key sequence.
-The default is 500, and inside a popup two clients decode the ESC, so a
-popup closed with
-.B prefix + Escape
-took about one second.
-With a short wait it closes at once.
-Set it back with
-.B tmux set\-option \-s escape\-time 500
-if you need the old value.
-.SH COMPLETION
-.I completion/tps.bash
-holds the bash completion.
-Each command completes its own options and its own kind of target:
-sessions for
-.BR popup ,
-.B status
-and
-.BR list ;
-sessions, windows and panes for
-.B close
-and
-.BR wait ;
-sessions, windows and layouts for
-.B run
-with
-.BR \-\-session ,
-.B \-\-window
-and
-.BR \-\-layout .
-Load it with
-.B source completion/tps.bash
-or install it with
-.BR "make install" .
-.SH EXAMPLES
-Show the session
-.B build
-in a popup at the default size:
-.PP
-.nf
-tps popup build
-.fi
-.PP
-Show window 2 of a session at half the screen, and keep that size:
-.PP
-.nf
-tps popup build \-\-window 2 \-\-size 80%x50%
-tps close \-\-save\-size
-.fi
-.PP
-Read the data that
-.B tps
-keeps for a session:
-.PP
-.nf
-tps list \-\-long
-.fi
-.PP
-Run the tests, then the install, in one popup:
-.PP
-.nf
-tps run \-\- 'make test' 'make install'
-.fi
-.PP
-Show
-.B top
-and
-.B htop
-side by side, and exit with the code of the first failure:
-.PP
-.nf
-tps run \-\-split \-\- 'top' 'htop'
-.fi
-.PP
-Add two panes to a window that is already there, in a tiled layout:
-.PP
-.nf
-tps run \-\-session api \-\-window logs \-\-layout tiled \e
-        \-\- 'tail \-f app.log' 'htop'
-.fi
-.PP
-Add a window to a session that is already there, and run two commands in
-it one after the other:
-.PP
-.nf
-tps run \-\-session api \-\- 'make' 'make test'
-.fi
-.PP
-Wait for a pane of a build window, and for a whole session:
-.PP
-.nf
-tps wait work:build.1 \-\-timeout 300 \-\-poll 1
-tps wait scratch \-\-timeout 60
-.fi
-.PP
-Close one pane, one window and one session:
-.PP
-.nf
-tps close 'api:logs.1'
-tps close api:logs
-tps close \-\-kill api
-.fi
-.SH NOTES
-.B tps run
-keeps a pane after its command ends, so the output and the error stay
-readable.
-Close the popup with
-.B tps close
-and the session keeps running.
-.PP
-A popup is a client.
-It shows the session with a client of its own, so the status line and the
-windows of that session show the client of the popup while it is open.
-.PP
-.B tps wait
-checks with
-.BR list\-panes
-and
-.BR has\-session .
-Each check is one tmux call, so
-.B \-\-poll 1
-keeps the cost low for a long build.
+124
+.B wait
+timed out
+.SH ENVIRONMENT
+.TP
+.B TPS_TMUX_BIN
+tmux binary (default:
+.BR tmux ).
+.TP
+.B TPS_SOCKET
+tmux socket name (
+.BR \-L ).
+.TP
+.B TPS_LOG
+Default log file.
+.TP
+.B TPS_CONFIG_DIR
+Config directory (default:
+.IR ~/.config/tps ).
+.SH FILES
+.TP
+.I ~/.config/tps/config
+Optional defaults (
+.BR size ,
+.BR log ,
+.BR log_max ,
+.BR poll ).
+.TP
+.I ~/.config/tps/bindings
+Optional key bindings (sourced from
+.IR ~/.tmux.conf ).
 .SH SEE ALSO
-.BR tmux (1),
-.BR tmux.conf (5),
-.BR bash (1)
-.PP
-The full documentation is in
-.I doc/src
-of the source tree, and as an mdBook site in
-.IR doc/book/index.html .
-.SH BUGS
-A popup needs a terminal.
-In a script with no terminal,
-.B tps popup
-exits 1 with
-.BR "tps: popup: no client here; name a session" .
-.PP
-Report bugs at the issue tracker of the project.
+.BR tmux (1)
 .SH AUTHOR
-The tps project.
+Written for the Tmux\-Popup\-Session project.
